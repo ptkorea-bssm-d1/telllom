@@ -1,0 +1,36 @@
+# nav2_bringup 기본 nav2_params.yaml 에 덮어쓸 값 (promoter_robot/param_patch.py 참고)
+# 기본 파일에 없는 키는 무시된다. 그래서 Humble(DWB) / Jazzy(MPPI) 키를 같이 적어 둔다.
+# 속도 제한: 첫 테스트 제한 0.3 m/s 를 넘지 않게 시작 (docs/04-autonomy.md 6절)
+
+controller_server:
+  # DWB (Humble 기본)
+  max_vel_x: 0.3
+  max_speed_xy: 0.3
+  min_vel_x: 0.0
+  max_vel_theta: 1.0
+  # MPPI (Jazzy 이후 기본)
+  vx_max: 0.3
+  vx_min: -0.15
+  wz_max: 1.0
+  # Regulated Pure Pursuit (쓰는 경우)
+  desired_linear_vel: 0.3
+
+velocity_smoother:
+  max_velocity: [0.3, 0.0, 1.0]
+  min_velocity: [-0.3, 0.0, -1.0]
+
+local_costmap:
+  robot_radius: 0.25        # [?] 몸체 반경 (urdf body_radius 와 같게)
+global_costmap:
+  robot_radius: 0.25
+
+amcl:
+  laser_max_range: 12.0     # RPLIDAR C1 최대 12 m
+
+behavior_server:
+  max_rotational_vel: 1.0
+
+# 우리 serial_bridge 는 기본으로 geometry_msgs/Twist 를 받는다.
+# (Kilted 이후 Nav2 기본은 TwistStamped. 그대로 쓰려면 이 줄을 지우고 serial_bridge 의 cmd_vel_stamped:=true)
+"*":
+  enable_stamped_cmd_vel: false

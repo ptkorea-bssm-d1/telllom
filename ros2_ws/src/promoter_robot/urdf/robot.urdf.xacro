@@ -1,0 +1,126 @@
+<?xml version="1.0"?>
+<!-- AI Promoter 2륜 차동구동 + 캐스터 2, 총 15 kg (docs/STATUS.md 할 일 5)
+     프레임: base_footprint(바닥) -> base_link(바퀴 축 높이) -> 바퀴/캐스터/laser
+     [?] 표시 값은 몸체(3D 프린팅) 설계가 나오면 실측으로 교체한다. -->
+<robot name="promoter" xmlns:xacro="http://www.ros.org/wiki/xacro">
+
+  <!-- ===== 치수 ===== -->
+  <xacro:property name="wheel_radius" value="0.075"/>   <!-- 확정: 지름 15 cm -->
+  <xacro:property name="wheel_width"  value="0.04"/>    <!-- [?] -->
+  <xacro:property name="track_width"  value="0.30"/>    <!-- [?] 실측. 펌웨어/serial_bridge 와 같은 값 -->
+  <xacro:property name="body_radius"  value="0.25"/>    <!-- [?] 몸체를 원기둥으로 근사 -->
+  <xacro:property name="body_height"  value="0.60"/>    <!-- [?] -->
+  <xacro:property name="body_z"       value="0.0"/>     <!-- 몸체 바닥의 base_link 기준 높이 [?] -->
+  <xacro:property name="caster_radius" value="0.025"/>  <!-- [?] -->
+  <xacro:property name="caster_x"     value="0.18"/>    <!-- 앞/뒤 캐스터 위치 [?] -->
+  <xacro:property name="laser_x"      value="0.0"/>     <!-- [?] base_link 기준 LiDAR 위치 -->
+  <xacro:property name="laser_z"      value="0.35"/>    <!-- [?] -->
+  <xacro:property name="laser_yaw"    value="0.0"/>     <!-- [?] C1 의 0도 방향이 로봇 앞이 아니면 수정 -->
+
+  <!-- ===== 질량 (합계 15 kg) ===== -->
+  <xacro:property name="body_mass"   value="12.0"/>
+  <xacro:property name="wheel_mass"  value="1.2"/>      <!-- 모터 포함 근사 -->
+  <xacro:property name="caster_mass" value="0.3"/>
+
+  <xacro:macro name="cyl_inertia" params="m r h">
+    <inertia ixx="${m*(3*r*r+h*h)/12}" ixy="0" ixz="0"
+             iyy="${m*(3*r*r+h*h)/12}" iyz="0" izz="${m*r*r/2}"/>
+  </xacro:macro>
+  <xacro:macro name="sphere_inertia" params="m r">
+    <inertia ixx="${2*m*r*r/5}" ixy="0" ixz="0" iyy="${2*m*r*r/5}" iyz="0" izz="${2*m*r*r/5}"/>
+  </xacro:macro>
+
+  <material name="body"><color rgba="0.85 0.85 0.9 1"/></material>
+  <material name="black"><color rgba="0.1 0.1 0.1 1"/></material>
+
+  <!-- ===== 링크 ===== -->
+  <link name="base_footprint"/>
+
+  <link name="base_link">
+    <visual>
+      <origin xyz="0 0 ${body_z + body_height/2}"/>
+      <geometry><cylinder radius="${body_radius}" length="${body_height}"/></geometry>
+      <material name="body"/>
+    </visual>
+    <collision>
+      <origin xyz="0 0 ${body_z + body_height/2}"/>
+      <geometry><cylinder radius="${body_radius}" length="${body_height}"/></geometry>
+    </collision>
+    <inertial>
+      <origin xyz="0 0 ${body_z + body_height/2}"/>
+      <mass value="${body_mass}"/>
+      <xacro:cyl_inertia m="${body_mass}" r="${body_radius}" h="${body_height}"/>
+    </inertial>
+  </link>
+
+  <joint name="base_joint" type="fixed">
+    <parent link="base_footprint"/>
+    <child link="base_link"/>
+    <origin xyz="0 0 ${wheel_radius}"/>
+  </joint>
+
+  <xacro:macro name="wheel" params="side y">
+    <link name="${side}_wheel">
+      <visual>
+        <origin rpy="${pi/2} 0 0"/>
+        <geometry><cylinder radius="${wheel_radius}" length="${wheel_width}"/></geometry>
+        <material name="black"/>
+      </visual>
+      <collision>
+        <origin rpy="${pi/2} 0 0"/>
+        <geometry><cylinder radius="${wheel_radius}" length="${wheel_width}"/></geometry>
+      </collision>
+      <inertial>
+        <origin rpy="${pi/2} 0 0"/>
+        <mass value="${wheel_mass}"/>
+        <xacro:cyl_inertia m="${wheel_mass}" r="${wheel_radius}" h="${wheel_width}"/>
+      </inertial>
+    </link>
+    <!-- 축은 +y: 양의 회전 = 전진 (serial_bridge 의 joint_states 와 일치) -->
+    <joint name="${side}_wheel_joint" type="continuous">
+      <parent link="base_link"/>
+      <child link="${side}_wheel"/>
+      <origin xyz="0 ${y} 0"/>
+      <axis xyz="0 1 0"/>
+    </joint>
+  </xacro:macro>
+  <xacro:wheel side="left"  y="${track_width/2}"/>
+  <xacro:wheel side="right" y="${-track_width/2}"/>
+
+  <xacro:macro name="caster" params="name x">
+    <link name="${name}_caster">
+      <visual>
+        <geometry><sphere radius="${caster_radius}"/></geometry>
+        <material name="black"/>
+      </visual>
+      <collision>
+        <geometry><sphere radius="${caster_radius}"/></geometry>
+      </collision>
+      <inertial>
+        <mass value="${caster_mass}"/>
+        <xacro:sphere_inertia m="${caster_mass}" r="${caster_radius}"/>
+      </inertial>
+    </link>
+    <!-- 바닥에 닿도록: 중심 높이 = caster_radius (base_footprint 기준) -->
+    <joint name="${name}_caster_joint" type="fixed">
+      <parent link="base_link"/>
+      <child link="${name}_caster"/>
+      <origin xyz="${x} 0 ${caster_radius - wheel_radius}"/>
+    </joint>
+  </xacro:macro>
+  <xacro:caster name="front" x="${caster_x}"/>
+  <xacro:caster name="rear"  x="${-caster_x}"/>
+
+  <link name="laser">
+    <visual>
+      <geometry><cylinder radius="0.028" length="0.04"/></geometry>
+      <material name="black"/>
+    </visual>
+  </link>
+  <!-- base_link -> laser 정적 TF 는 robot_state_publisher 가 이 joint 로 발행한다 (docs/03-lidar.md 4절) -->
+  <joint name="laser_joint" type="fixed">
+    <parent link="base_link"/>
+    <child link="laser"/>
+    <origin xyz="${laser_x} 0 ${laser_z}" rpy="0 0 ${laser_yaw}"/>
+  </joint>
+</robot>

@@ -1,0 +1,17 @@
+# serial_bridge 파라미터. 펌웨어(robot_base.ino) 상수와 반드시 같은 값으로 유지할 것.
+serial_bridge:
+  ros__parameters:
+    port: /dev/ttyACM0            # macOS 는 /dev/cu.usbmodemXXXX
+    baud: 115200
+    wheel_radius: 0.075           # 확정 (지름 15 cm)
+    track_width: 0.30             # [?] 실측 후 수정 (펌웨어 TRACK_WIDTH, urdf track_width 도 같이)
+    gear_ratio: 24.0
+    enc_cpr: 38.0                 # [?] 바퀴 1회전 = 912 카운트인지 확인
+    send_rate: 20.0               # Hz
+    cmd_timeout: 0.5              # s. /cmd_vel 이 끊기면 0 송신
+    max_linear: 0.3               # m/s. 첫 테스트 제한 (teleop.py MAX_LIN 과 동일)
+    max_angular: 1.0              # rad/s. 2.5 -> 1.0 (바퀴 한쪽 최대 0.45 m/s, docs/05 FR-4. teleop.py MAX_ANG 과 동일)
+    odom_frame: odom
+    base_frame: base_footprint
+    publish_tf: true
+    cmd_vel_stamped: false

@@ -1,0 +1,992 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Robot Teleop Console</title>
+<link rel="icon" href="data:,">
+<!--
+  키보드 텔레옵 + LiDAR 시각화 (웹페이지, ROS 없이). Chrome / Edge 의 Web Serial 로
+  아두이노(robot_base.ino, 115200)와 RPLIDAR C1(USB, 460800)을 브라우저가 직접 연다.
+  실행: Chrome 으로 이 파일을 열거나  python3 -m http.server 8000 -d web  → http://localhost:8000
+  문서: docs/06-teleop-with-lidar.md
+
+  텔레옵 동작은 TurtleBot3 teleop_keyboard.py (ROBOTIS-GIT/turtlebot3, humble 브랜치)를 옮긴 것:
+    w/x 선속도 ±0.01, a/d 각속도 ±0.1, space·s 강제 정지, 0.1 s 마다 make_simple_profile 로 램프 후 송신.
+    바뀐 것: 최대 속도(우리 로봇 0.3 m/s, 1.0 rad/s), 송신 대상(/cmd_vel → 시리얼 "V v w"),
+    웹 안전장치(창 포커스를 잃거나 연결이 끊기면 정지).
+  원본 라이선스:
+    Copyright (c) 2011, Willow Garage, Inc. All rights reserved.
+    Software License Agreement (BSD 2-Clause Simplified License). Author: Darby Lim
+    Redistribution and use in source and binary forms, with or without modification, are permitted
+    provided that the following conditions are met: Redistributions of source code must retain the
+    above copyright notice, this list of conditions and the following disclaimer. Redistributions in
+    binary form must reproduce the above copyright notice, this list of conditions and the following
+    disclaimer in the documentation and/or other materials provided with the distribution.
+    THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR
+    IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND
+    FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR
+    CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+    DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+    DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER
+    IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT
+    OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+-->
+<style>
+  :root {
+    --bg: #f3f5f7; --panel: #ffffff; --line: #dfe3e8; --text: #1a1f26; --muted: #5d6876;
+    --accent: #0a74c4; --ok: #1f9d63; --warn: #c98500; --bad: #d63b3b;
+    --grid: #e3e7ec; --grid-strong: #c5ccd5; --pt: #0a74c4; --pt-near: #d63b3b;
+    --robot: #1a1f26; --key: #eef1f4; --key-on: #0a74c4; --on-accent: #ffffff;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #0e1116; --panel: #161a21; --line: #282e38; --text: #e5e9ef; --muted: #8b95a3;
+      --accent: #4cb8ff; --ok: #3ecf8e; --warn: #f2b33d; --bad: #ff6262;
+      --grid: #1f252e; --grid-strong: #323a46; --pt: #4cb8ff; --pt-near: #ff6262;
+      --robot: #e5e9ef; --key: #212731; --key-on: #4cb8ff; --on-accent: #0e1116;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #0e1116; --panel: #161a21; --line: #282e38; --text: #e5e9ef; --muted: #8b95a3;
+    --accent: #4cb8ff; --ok: #3ecf8e; --warn: #f2b33d; --bad: #ff6262;
+    --grid: #1f252e; --grid-strong: #323a46; --pt: #4cb8ff; --pt-near: #ff6262;
+    --robot: #e5e9ef; --key: #212731; --key-on: #4cb8ff; --on-accent: #0e1116;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 14px/1.45 -apple-system, "Apple SD Gothic Neo", "Segoe UI", system-ui, sans-serif;
+  }
+  header { display: flex; align-items: baseline; gap: 12px; padding: 14px 20px 6px; flex-wrap: wrap; }
+  header h1 { font-size: 17px; margin: 0; font-weight: 650; }
+  header .sub { color: var(--muted); font-size: 13px; }
+  #unsupported { display: none; margin: 8px 20px; padding: 10px 14px; border-radius: 8px;
+    background: color-mix(in srgb, var(--bad) 14%, transparent); color: var(--bad); font-weight: 600; }
+  main { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 16px; padding: 10px 20px 20px; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; padding: 10px 16px 16px; } }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px; }
+  .card h2 { font-size: 13px; margin: 0 0 10px; color: var(--muted); font-weight: 600; letter-spacing: .02em; }
+  .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .side { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+  button {
+    font: inherit; border: 1px solid var(--line); background: var(--key); color: var(--text);
+    border-radius: 7px; padding: 7px 12px; cursor: pointer;
+  }
+  button:hover { border-color: var(--accent); }
+  button.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+  button:disabled { opacity: .45; cursor: default; }
+  .pill { font-size: 12px; padding: 2px 9px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); }
+  .pill.ok { color: var(--ok); border-color: var(--ok); }
+  .pill.warn { color: var(--warn); border-color: var(--warn); }
+  .pill.bad { color: var(--bad); border-color: var(--bad); }
+  label.ctl { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 13px; }
+  select, input[type=number] {
+    font: inherit; background: var(--key); color: var(--text); border: 1px solid var(--line);
+    border-radius: 6px; padding: 4px 6px;
+  }
+  input[type=number] { width: 64px; }
+  .lidar-wrap { position: relative; width: 100%; aspect-ratio: 1 / 1; max-height: calc(100vh - 300px); min-height: 280px; margin: 10px auto 0; }
+  canvas { width: 100%; height: 100%; display: block; border-radius: 8px; background: var(--bg); touch-action: none; }
+  .stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin-top: 10px; }
+  .stat { border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; min-width: 0; }
+  .stat .k { color: var(--muted); font-size: 12px; }
+  .stat .v { font-variant-numeric: tabular-nums; font-size: 18px; font-weight: 600; }
+  .stat .v.near { color: var(--pt-near); }
+  .meta { color: var(--muted); font-size: 12px; margin-top: 8px; font-variant-numeric: tabular-nums; }
+  .pad { display: grid; grid-template-columns: repeat(3, 64px); grid-template-rows: repeat(3, 52px); gap: 6px; justify-content: center; margin: 6px 0 12px; }
+  .pad button { font-size: 18px; font-weight: 650; padding: 0; }
+  .pad button small { display: block; font-size: 10px; font-weight: 500; color: var(--muted); }
+  .pad button.on { background: var(--key-on); color: var(--on-accent); border-color: var(--key-on); }
+  .pad button.on small { color: var(--on-accent); }
+  .vel { display: grid; grid-template-columns: 58px 1fr 92px; gap: 6px 8px; align-items: center; font-variant-numeric: tabular-nums; }
+  .bar { position: relative; height: 10px; border-radius: 5px; background: var(--key); overflow: hidden; }
+  .bar i { position: absolute; top: 0; bottom: 0; left: 50%; background: var(--accent); }
+  .bar b { position: absolute; top: -2px; bottom: -2px; width: 2px; left: 50%; background: var(--muted); }
+  .stop { width: 100%; margin-top: 12px; padding: 12px; font-size: 16px; font-weight: 700;
+    background: var(--bad); border-color: var(--bad); color: var(--on-accent); }
+  .help { color: var(--muted); font-size: 12px; margin: 8px 0 0; }
+  .help kbd { font: 11px ui-monospace, Menlo, monospace; border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; background: var(--key); color: var(--text); }
+  .enc { font-variant-numeric: tabular-nums; display: grid; grid-template-columns: auto 1fr; gap: 2px 12px; }
+  .enc .k { color: var(--muted); }
+  #log { list-style: none; margin: 0; padding: 0; max-height: 160px; overflow: auto; font: 12px ui-monospace, Menlo, monospace; color: var(--muted); }
+  #log li { padding: 1px 0; overflow-wrap: anywhere; }
+  #log li.warn { color: var(--warn); }
+  #log li.bad { color: var(--bad); }
+  @media (max-width: 600px) { .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+</style>
+</head>
+<body>
+<header>
+  <h1>로봇 텔레옵 + LiDAR</h1>
+  <span class="sub" id="modeText">직접 연결 (Chrome Web Serial) · 아두이노 115200 / RPLIDAR C1 460800</span>
+</header>
+<div id="unsupported">이 브라우저는 Web Serial 을 지원하지 않습니다. Chrome 또는 Edge(데스크톱)로 여세요.</div>
+
+<main>
+  <section class="card">
+    <div class="row">
+      <h2 style="margin:0">LiDAR</h2>
+      <span id="lidarState" class="pill">연결 안 됨</span>
+      <span style="flex:1"></span>
+      <button id="lidarBtn" class="primary">LiDAR 연결</button>
+      <button id="demoBtn" title="부품 없이 가짜 LiDAR 데이터로 화면을 시험">데모</button>
+    </div>
+    <div class="row" style="margin-top:10px">
+      <label class="ctl">범위
+        <select id="range">
+          <option value="1">1 m</option><option value="2">2 m</option><option value="4" selected>4 m</option>
+          <option value="8">8 m</option><option value="12">12 m</option>
+        </select>
+      </label>
+      <label class="ctl" title="LiDAR 의 0° 가 로봇 앞에서 몇 도 돌아가 있는지 (반시계 +). urdf laser_yaw 와 같은 뜻">
+        장착 각도 <input id="yaw" type="number" value="0" step="5"> °</label>
+      <label class="ctl" title="LiDAR 를 뒤집어 달았으면 체크"><input id="flip" type="checkbox"> 뒤집어 장착</label>
+      <label class="ctl" title="이 거리보다 가까운 점은 몸체로 보고 뺀다"><input id="minRange" type="number" value="0.05" step="0.05" min="0"> m 이하 제외</label>
+    </div>
+    <div class="lidar-wrap"><canvas id="cv"></canvas></div>
+    <div class="stats">
+      <div class="stat"><div class="k">앞 (±30°)</div><div class="v" id="sFront">--</div></div>
+      <div class="stat"><div class="k">왼쪽</div><div class="v" id="sLeft">--</div></div>
+      <div class="stat"><div class="k">오른쪽</div><div class="v" id="sRight">--</div></div>
+      <div class="stat"><div class="k">뒤</div><div class="v" id="sBack">--</div></div>
+    </div>
+    <div class="meta" id="lidarMeta">스캔 -- Hz · 점 -- · 상태 -- · 최근접 --</div>
+  </section>
+
+  <div class="side">
+    <section class="card">
+      <div class="row">
+        <h2 style="margin:0">모터 (아두이노)</h2>
+        <span id="ardState" class="pill">연결 안 됨</span>
+        <span style="flex:1"></span>
+        <button id="ardBtn" class="primary">아두이노 연결</button>
+        <button id="takeBtn" class="primary" hidden>조종하기</button>
+      </div>
+      <div class="pad" id="pad">
+        <span></span><button data-k="w">w<small>전진 +</small></button><span></span>
+        <button data-k="a">a<small>좌회전 +</small></button><button data-k="s">s<small>정지</small></button><button data-k="d">d<small>우회전 +</small></button>
+        <span></span><button data-k="x">x<small>후진 +</small></button><span></span>
+      </div>
+      <div class="vel">
+        <span>선속도</span><div class="bar"><b></b><i id="barLin"></i></div><span id="vLin">0.00 m/s</span>
+        <span>각속도</span><div class="bar"><b></b><i id="barAng"></i></div><span id="vAng">0.00 rad/s</span>
+      </div>
+      <div class="meta" id="teleMeta">목표 0.00 m/s · 0.0 rad/s</div>
+      <button class="stop" id="stopBtn">정지 (Space)</button>
+      <p class="help">
+        TurtleBot3 teleop_keyboard 방식: <kbd>w</kbd>/<kbd>x</kbd> 선속도 ±0.01 (최대 0.30 m/s),
+        <kbd>a</kbd>/<kbd>d</kbd> 각속도 ±0.1 (최대 1.0 rad/s), <kbd>s</kbd>·<kbd>Space</kbd>·<kbd>Esc</kbd> 정지.
+        <b>키를 놓아도 속도가 유지됩니다.</b> 다른 창을 누르거나 탭을 바꾸면 자동 정지.
+        휴대폰은 버튼을 누르고 있으면 반복 입력.
+      </p>
+    </section>
+
+    <section class="card">
+      <div class="row"><h2 style="margin:0">엔코더</h2><span style="flex:1"></span><button id="zeroBtn">거리 0</button></div>
+      <div class="enc" style="margin-top:8px">
+        <span class="k">카운트 L / R</span><span id="eCounts">-- / --</span>
+        <span class="k">이동 거리</span><span id="eDist">--</span>
+        <span class="k">회전 각도</span><span id="eAng">--</span>
+        <span class="k">마지막 수신</span><span id="eRaw">--</span>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>기록</h2>
+      <ul id="log"></ul>
+    </section>
+  </div>
+</main>
+
+<script>
+'use strict';
+
+// ===== 로봇 값: robot_base.ino, ros2_ws/.../config/robot.yaml, urdf 와 같게 =====
+const WHEEL_RADIUS = 0.075, TRACK_WIDTH = 0.30, COUNTS_PER_REV = 38 * 24, BODY_RADIUS = 0.25;
+const M_PER_COUNT = 2 * Math.PI * WHEEL_RADIUS / COUNTS_PER_REV;   // 약 5.167e-4 m
+const ARDUINO_BAUD = 115200, LIDAR_BAUD = 460800, ARDUINO_RESET_MS = 2000;
+
+// ===== TurtleBot3 teleop_keyboard.py 상수 (최대값만 우리 로봇, docs/05 FR-4) =====
+const MAX_LIN_VEL = 0.30;          // 원본 burger 0.22
+const MAX_ANG_VEL = 1.0;           // 원본 burger 2.84
+const LIN_VEL_STEP_SIZE = 0.01;
+const ANG_VEL_STEP_SIZE = 0.1;
+const LOOP_MS = 100;               // 원본 get_key 의 select 대기 0.1 s
+
+const $ = (id) => document.getElementById(id);
+
+// 펌웨어 고장 줄 (robot_base.ino 방향 불일치 보호). 모터는 아두이노 리셋까지 멈춰 있다
+const FAULTS = {
+  'E DIR L': '왼쪽 바퀴가 명령 반대로 폭주해서 펌웨어가 모터를 멈춤. 모터선·엔코더 극성 불일치 → docs/02 7절 표대로 L_*_INVERT 수정 후 다시 업로드',
+  'E DIR R': '오른쪽 바퀴가 명령 반대로 폭주해서 펌웨어가 모터를 멈춤. 모터선·엔코더 극성 불일치 → docs/02 7절 표대로 R_*_INVERT 수정 후 다시 업로드',
+};
+let shownFault = null;
+function onFault(line) {             // 같은 고장은 한 번만 기록
+  if (!line || line === shownFault) return;
+  shownFault = line;
+  zeroTele();
+  log(`펌웨어 고장 "${line}": ${FAULTS[line] || '모터 정지'}`, 'bad');
+}
+const enc = new TextEncoder();
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function log(msg, level = '') {
+  const li = document.createElement('li');
+  li.textContent = `${new Date().toTimeString().slice(0, 8)}  ${msg}`;
+  if (level) li.className = level;
+  const ul = $('log');
+  ul.prepend(li);
+  while (ul.children.length > 60) ul.lastChild.remove();
+}
+
+function setPill(id, text, cls = '') {
+  const el = $(id);
+  el.textContent = text;
+  el.className = 'pill' + (cls ? ' ' + cls : '');
+}
+
+// ================= 텔레옵 (TurtleBot3 teleop_keyboard 이식) =================
+function makeSimpleProfile(output, input, slop) {
+  if (input > output) return Math.min(input, output + slop);
+  if (input < output) return Math.max(input, output - slop);
+  return input;
+}
+function constrain(v, lo, hi) { return v < lo ? lo : v > hi ? hi : v; }
+const checkLinearLimitVelocity = (v) => constrain(v, -MAX_LIN_VEL, MAX_LIN_VEL);
+const checkAngularLimitVelocity = (v) => constrain(v, -MAX_ANG_VEL, MAX_ANG_VEL);
+const round = (v, d) => Math.round(v * 10 ** d) / 10 ** d;   // 0.01 누적 오차 제거
+
+const tele = { targetLin: 0, targetAng: 0, controlLin: 0, controlAng: 0 };
+
+// 목표·출력 속도를 0 으로 (보내지는 않음. 다음 주기 teleLoop 가 0 을 보낸다)
+function zeroTele(reason) {
+  const moving = tele.targetLin || tele.targetAng || tele.controlLin || tele.controlAng;
+  tele.targetLin = tele.controlLin = tele.targetAng = tele.controlAng = 0;
+  if (reason && moving) log(reason, 'warn');
+  renderTele();
+}
+function forceStop(reason) {
+  zeroTele(reason);
+  driveOut(0, 0);                 // 다음 주기를 기다리지 않고 바로
+}
+
+// 명령 출력: 원격 모드면 서버로, 아니면 Web Serial 로 아두이노에 직접
+function driveOut(v, w) { return remote.on ? remote.send(v, w) : arduino.sendCmd(v, w); }
+function canDrive() { return remote.on ? remote.controlling : !!arduino.port; }
+
+let faultHintT = 0;
+function onTeleKey(k) {
+  if (remote.on && !remote.controlling && k !== 's') {
+    log('먼저 "조종하기"를 누르세요 (지금은 보기 전용)', 'warn');
+    return;
+  }
+  const fault = remote.on ? remote.status && remote.status.ard.fault : arduino.fault;
+  if (fault && k !== 's') {                // 펌웨어가 모터를 멈춘 상태: 목표만 올라가 헷갈리지 않게 막는다
+    if (performance.now() - faultHintT > 3000) {
+      faultHintT = performance.now();
+      log(`펌웨어 고장(${fault})으로 정지 중. 원인을 고쳐 업로드하거나 아두이노를 다시 연결해야 움직입니다`, 'bad');
+    }
+    return;
+  }
+  if (k === 'w') tele.targetLin = checkLinearLimitVelocity(round(tele.targetLin + LIN_VEL_STEP_SIZE, 2));
+  else if (k === 'x') tele.targetLin = checkLinearLimitVelocity(round(tele.targetLin - LIN_VEL_STEP_SIZE, 2));
+  else if (k === 'a') tele.targetAng = checkAngularLimitVelocity(round(tele.targetAng + ANG_VEL_STEP_SIZE, 1));
+  else if (k === 'd') tele.targetAng = checkAngularLimitVelocity(round(tele.targetAng - ANG_VEL_STEP_SIZE, 1));
+  else if (k === 's') forceStop();
+  flashKey(k);
+  renderTele();
+}
+
+function teleLoop() {
+  tele.controlLin = makeSimpleProfile(tele.controlLin, tele.targetLin, LIN_VEL_STEP_SIZE / 2.0);
+  tele.controlAng = makeSimpleProfile(tele.controlAng, tele.targetAng, ANG_VEL_STEP_SIZE / 2.0);
+  driveOut(tele.controlLin, tele.controlAng);   // 0 이어도 계속 보냄 (서버·펌웨어 타임아웃용 신호)
+  if (demo.on) demo.move(tele.controlLin, tele.controlAng, LOOP_MS / 1000);
+  renderTele();
+}
+
+function renderTele() {
+  const lin = tele.controlLin, ang = tele.controlAng;
+  $('vLin').textContent = `${lin.toFixed(2)} m/s`;
+  $('vAng').textContent = `${ang.toFixed(2)} rad/s`;
+  setBar($('barLin'), lin / MAX_LIN_VEL);
+  setBar($('barAng'), ang / MAX_ANG_VEL);
+  $('teleMeta').textContent = `목표 ${tele.targetLin.toFixed(2)} m/s · ${tele.targetAng.toFixed(1)} rad/s` +
+    (canDrive() ? (remote.on ? `  · 지연 ${remote.rtt.toFixed(0)} ms` : '')
+      : remote.on ? '  (보기 전용: 송신 안 함)' : '  (아두이노 미연결: 송신 안 함)');
+}
+function setBar(el, f) {
+  f = constrain(f, -1, 1);
+  el.style.left = f >= 0 ? '50%' : `${50 + f * 50}%`;
+  el.style.width = `${Math.abs(f) * 50}%`;
+}
+function flashKey(k) {
+  const b = document.querySelector(`#pad button[data-k="${k}"]`);
+  if (!b) return;
+  b.classList.add('on');
+  clearTimeout(b._t);
+  b._t = setTimeout(() => b.classList.remove('on'), 150);
+}
+
+// 한글 입력 상태여도 동작하도록 e.key 대신 물리 키(e.code)를 쓴다
+const KEYMAP = { KeyW: 'w', KeyX: 'x', KeyA: 'a', KeyD: 'd', KeyS: 's', Space: 's', Escape: 's' };
+document.addEventListener('keydown', (e) => {
+  if (e.target.matches && e.target.matches('input[type=number], input[type=text], textarea')) return;
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  const k = KEYMAP[e.code];
+  if (!k) return;
+  e.preventDefault();
+  onTeleKey(k);
+});
+// 원본은 터미널이라 없던 것: 웹은 포커스를 잃으면 키를 못 받으므로 정지
+window.addEventListener('blur', () => forceStop('창 포커스를 잃어서 정지'));
+document.addEventListener('visibilitychange', () => { if (document.hidden) forceStop('탭이 숨겨져서 정지'); });
+window.addEventListener('pagehide', () => driveOut(0, 0));
+// 패드 버튼: 누르고 있으면 키 반복처럼 계속 입력 (휴대폰 터치용)
+let padRepeat = null;
+function padRelease() { clearTimeout(padRepeat); clearInterval(padRepeat); padRepeat = null; }
+$('pad').addEventListener('pointerdown', (e) => {
+  const b = e.target.closest('button[data-k]');
+  if (!b) return;
+  e.preventDefault();
+  padRelease();
+  const k = b.dataset.k;
+  onTeleKey(k);
+  if (k !== 's') padRepeat = setTimeout(() => { padRepeat = setInterval(() => onTeleKey(k), 80); }, 350);
+});
+for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) $('pad').addEventListener(ev, padRelease);
+window.addEventListener('blur', padRelease);
+$('stopBtn').addEventListener('click', () => forceStop());
+// 버튼·선택 상자에 포커스가 남으면 Space(정지)가 그 버튼을 다시 누르므로 클릭 뒤 포커스를 뺀다
+document.addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) b.blur(); });
+document.addEventListener('change', (e) => { if (e.target.matches('select, input[type=checkbox]')) e.target.blur(); });
+
+// ================= 아두이노 ("V v w" 송신 / "O L R" 수신) =================
+const arduino = {
+  port: null, writer: null, reader: null, loopDone: null, busy: false, readyAt: 0,
+  ref: null, last: null, lastRx: 0, nO: 0, rate: 0, rateT: 0, fault: null,
+
+  async connect() {
+    let port;
+    try {
+      port = await navigator.serial.requestPort();
+    } catch { return; }                       // 선택 취소
+    try {
+      await port.open({ baudRate: ARDUINO_BAUD });
+    } catch (e) {
+      log(`아두이노 포트 열기 실패: ${e.message} (Arduino IDE 시리얼 모니터 등 다른 프로그램이 쓰는 중인지 확인)`, 'bad');
+      return;
+    }
+    this.port = port;
+    this.writer = port.writable.getWriter();
+    this.readyAt = performance.now() + ARDUINO_RESET_MS;   // 포트를 열면 Uno 가 리셋됨 (docs/02 2절)
+    this.ref = this.last = null;
+    this.nO = 0;
+    this.fault = shownFault = null;          // 포트를 열면 Uno 가 리셋되어 고장도 풀린다
+    forceStop();
+    log('아두이노 연결. 리셋 대기 2 s');
+    this.loopDone = this.readLoop();
+    $('ardBtn').textContent = '연결 해제';
+  },
+
+  async readLoop() {
+    const dec = new TextDecoder();
+    let buf = '';
+    while (this.port && this.port.readable) {
+      this.reader = this.port.readable.getReader();
+      try {
+        for (;;) {
+          const { value, done } = await this.reader.read();
+          if (done) break;
+          buf += dec.decode(value, { stream: true });
+          let i;
+          while ((i = buf.indexOf('\n')) >= 0) {
+            this.onLine(buf.slice(0, i).trim());
+            buf = buf.slice(i + 1);
+          }
+          if (buf.length > 4096) buf = '';
+        }
+      } catch (e) {
+        if (this.port) log(`아두이노 읽기 오류: ${e.message}`, 'warn');
+      } finally {
+        this.reader.releaseLock();
+        this.reader = null;
+      }
+      if (!this.port) return;
+      if (!this.port.readable) break;
+    }
+    if (this.port) this.disconnect('아두이노 연결 끊김');
+  },
+
+  onLine(line) {
+    if (!line) return;
+    $('eRaw').textContent = line.length > 40 ? line.slice(0, 40) + '…' : line;
+    const m = /^O\s+(-?\d+)\s+(-?\d+)$/.exec(line);
+    if (m) {
+      const l = parseInt(m[1], 10), r = parseInt(m[2], 10);
+      if (!this.ref) this.ref = [l, r];          // Uno 리셋 직후 첫 값이 기준점
+      this.last = [l, r];
+      this.lastRx = performance.now();
+      this.nO++;
+      renderEncoder();
+    } else if (line.startsWith('E')) {
+      this.fault = line;
+      onFault(line);
+    }
+  },
+
+  async sendCmd(v, w) {
+    if (!this.writer || this.busy || performance.now() < this.readyAt) return;
+    this.busy = true;
+    try {
+      await this.writer.write(enc.encode(`V ${v.toFixed(3)} ${w.toFixed(3)}\n`));
+    } catch (e) {
+      if (this.port) this.disconnect(`아두이노 쓰기 실패: ${e.message}`);
+    } finally {
+      this.busy = false;
+    }
+  },
+
+  async disconnect(reason) {
+    const port = this.port;
+    if (!port) return;
+    try { await this.writer.write(enc.encode('V 0 0\n')); } catch { /* 이미 끊김 */ }
+    this.port = null;
+    try { this.writer.releaseLock(); } catch { /* */ }
+    this.writer = null;
+    try { if (this.reader) await this.reader.cancel(); } catch { /* */ }
+    try { await this.loopDone; } catch { /* */ }
+    try { await port.close(); } catch { /* */ }
+    tele.targetLin = tele.controlLin = tele.targetAng = tele.controlAng = 0;
+    log(reason || '아두이노 연결 해제', reason ? 'warn' : '');
+    $('ardBtn').textContent = '아두이노 연결';
+    renderTele();
+  },
+};
+
+function renderEncoder() {
+  const a = arduino;
+  if (!a.last) { $('eCounts').textContent = '-- / --'; $('eDist').textContent = '--'; $('eAng').textContent = '--'; return; }
+  const dl = a.last[0] - a.ref[0], dr = a.last[1] - a.ref[1];
+  $('eCounts').textContent = `${dl} / ${dr}`;
+  $('eDist').textContent = `${((dl + dr) / 2 * M_PER_COUNT).toFixed(3)} m`;
+  $('eAng').textContent = `${((dr - dl) * M_PER_COUNT / TRACK_WIDTH * 180 / Math.PI).toFixed(1)}°`;
+}
+$('zeroBtn').addEventListener('click', () => { if (arduino.last) { arduino.ref = arduino.last.slice(); renderEncoder(); } });
+$('ardBtn').addEventListener('click', () => (arduino.port ? arduino.disconnect() : arduino.connect()));
+
+// ================= RPLIDAR C1 프로토콜 (docs/03-lidar.md) =================
+// 명령: STOP A5 25 / GET_HEALTH A5 52 / SCAN A5 20.  응답 머리말 A5 5A <길이·모드 4바이트> <종류>
+// SCAN 측정점 5바이트: [품질<<2 | !S<<1 | S] [각도q6 하위7<<1 | C] [각도q6 상위8] [거리q2 LSB] [거리q2 MSB]
+//   각도[도] = q6/64 (위에서 볼 때 시계 방향), 거리[mm] = q2/4 (0 = 측정 실패), S=1 이면 새 바퀴
+const CMD_STOP = 0x25, CMD_SCAN = 0x20, CMD_GET_HEALTH = 0x52;
+const HEALTH_TEXT = ['정상', '경고', '오류'];
+
+class RplidarParser {
+  constructor(onScan, onHealth) {
+    this.onScan = onScan; this.onHealth = onHealth;
+    this.buf = new Uint8Array(0); this.scanning = false; this.points = null; this.bad = 0;
+  }
+  feed(chunk) {
+    let b = chunk;
+    if (this.buf.length) {
+      b = new Uint8Array(this.buf.length + chunk.length);
+      b.set(this.buf); b.set(chunk, this.buf.length);
+    }
+    const n = b.length;
+    let i = 0;
+    while (i < n) {
+      if (!this.scanning) {                       // 응답 머리말 A5 5A 찾기
+        let j = i;
+        while (j + 1 < n && !(b[j] === 0xA5 && b[j + 1] === 0x5A)) j++;
+        if (j + 1 >= n) { i = b[n - 1] === 0xA5 ? n - 1 : n; break; }
+        if (n - j < 7) { i = j; break; }
+        const len = b[j + 2] | (b[j + 3] << 8) | (b[j + 4] << 16) | ((b[j + 5] & 0x3F) << 24);
+        const type = b[j + 6];
+        if (type === 0x81 && len === 5) { this.scanning = true; this.points = null; i = j + 7; }
+        else if (type === 0x06 && len === 3) {
+          if (n - j < 10) { i = j; break; }
+          if (this.onHealth) this.onHealth(b[j + 7], b[j + 8] | (b[j + 9] << 8));
+          i = j + 10;
+        } else i = j + 2;
+      } else {
+        if (n - i < 5) break;
+        const b0 = b[i], b1 = b[i + 1], s = b0 & 1;
+        if (s === ((b0 >> 1) & 1) || !(b1 & 1)) { i++; this.bad++; continue; }   // 검사 비트 → 1바이트 밀어 재동기
+        const q = b0 >> 2;
+        const ang = ((b1 >> 1) | (b[i + 2] << 7)) / 64;
+        const dist = (b[i + 3] | (b[i + 4] << 8)) / 4000;
+        i += 5;
+        if (s) { if (this.points && this.points.length) this.onScan(this.points); this.points = []; }
+        if (!this.points) continue;                // 첫 '새 바퀴' 전 조각은 버림
+        if (dist > 0 && q > 0) this.points.push(ang, dist);
+        if (this.points.length > 6000) { this.onScan(this.points); this.points = []; }
+      }
+    }
+    this.buf = b.slice(i);
+  }
+}
+
+function encodeNode(out, o, start, q, angleDeg, distM) {    // 데모용 (파서의 반대)
+  const a = Math.round(angleDeg * 64) & 0x7FFF;
+  const d = Math.max(0, Math.min(0xFFFF, Math.round(distM * 4000)));
+  const s = start ? 1 : 0;
+  out[o] = ((q & 0x3F) << 2) | ((1 - s) << 1) | s;
+  out[o + 1] = ((a & 0x7F) << 1) | 1;
+  out[o + 2] = a >> 7;
+  out[o + 3] = d & 0xFF;
+  out[o + 4] = d >> 8;
+}
+
+// ================= LiDAR 상태 =================
+const scanState = { pts: null, t: 0, hz: 0, health: null, stats: null };
+
+function cfg() {
+  return {
+    yaw: parseFloat($('yaw').value) || 0,
+    flip: $('flip').checked,
+    minRange: Math.max(0, parseFloat($('minRange').value) || 0),
+  };
+}
+// LiDAR 각도(시계 방향) → 로봇 기준 각도(반시계 +, 0 = 앞), -180 ~ 180
+function robotAngle(lidarDeg, c) {
+  const a = (c.flip ? lidarDeg : -lidarDeg) + c.yaw;
+  return ((a % 360) + 540) % 360 - 180;
+}
+
+function onScan(pts) {
+  const now = performance.now();
+  if (scanState.t) {
+    const dt = (now - scanState.t) / 1000;
+    if (dt > 0) scanState.hz = scanState.hz ? 0.8 * scanState.hz + 0.2 / dt : 1 / dt;
+  }
+  scanState.t = now;
+  scanState.pts = pts;
+  const c = cfg();
+  const st = { front: null, left: null, right: null, back: null, near: null };
+  for (let k = 0; k < pts.length; k += 2) {
+    const d = pts[k + 1];
+    if (d < c.minRange) continue;
+    const a = robotAngle(pts[k], c);
+    const sec = Math.abs(a) <= 30 ? 'front' : Math.abs(a) > 150 ? 'back' : a > 0 ? 'left' : 'right';
+    if (st[sec] === null || d < st[sec]) st[sec] = d;
+    if (!st.near || d < st.near[0]) st.near = [d, a];
+  }
+  scanState.stats = st;
+  renderLidarStats(pts.length / 2);
+}
+function onHealth(status, code) {
+  scanState.health = status;
+  const txt = HEALTH_TEXT[status] ?? `알 수 없음(${status})`;
+  log(`LiDAR 상태: ${txt}${code ? ` (오류코드 ${code})` : ''}`, status ? 'bad' : '');
+}
+
+function fmtM(d) { return d === null ? '--' : `${d.toFixed(2)} m`; }
+function renderLidarStats(npts) {
+  const st = scanState.stats;
+  for (const [id, key] of [['sFront', 'front'], ['sLeft', 'left'], ['sRight', 'right'], ['sBack', 'back']]) {
+    const el = $(id);
+    el.textContent = fmtM(st[key]);
+    el.classList.toggle('near', st[key] !== null && st[key] < 0.5);
+  }
+  const h = scanState.health === null ? '--' : (HEALTH_TEXT[scanState.health] ?? scanState.health);
+  const near = st.near ? `${st.near[0].toFixed(2)} m @ ${st.near[1] >= 0 ? '+' : ''}${st.near[1].toFixed(0)}°` : '--';
+  $('lidarMeta').textContent = `스캔 ${scanState.hz.toFixed(1)} Hz · 점 ${npts} · 상태 ${h} · 최근접 ${near}`;
+}
+
+// ================= LiDAR 시리얼 =================
+const lidar = {
+  port: null, writer: null, reader: null, loopDone: null, parser: null, connectedAt: 0,
+
+  async connect() {
+    let port;
+    try {
+      port = await navigator.serial.requestPort();
+    } catch { return; }
+    try {
+      // C1 은 초당 약 25 KB. 기본 버퍼(255 B)면 넘치므로 크게
+      await port.open({ baudRate: LIDAR_BAUD, bufferSize: 65536 });
+    } catch (e) {
+      log(`LiDAR 포트 열기 실패: ${e.message}`, 'bad');
+      return;
+    }
+    if (demo.on) demo.stop();
+    try { await port.setSignals({ dataTerminalReady: false }); } catch { /* A1 계열 모터 ON 신호. C1 은 무관 */ }
+    this.port = port;
+    this.writer = port.writable.getWriter();
+    this.parser = new RplidarParser(onScan, onHealth);
+    scanState.pts = null; scanState.t = 0; scanState.hz = 0; scanState.health = null;
+    try {
+      await this.cmd(CMD_STOP);              // 이전에 스캔 중이었으면 멈춤
+      await sleep(60);
+      this.loopDone = this.readLoop();
+      await this.cmd(CMD_GET_HEALTH);
+      await sleep(100);
+      await this.cmd(CMD_SCAN);
+    } catch (e) {
+      this.disconnect(`LiDAR 명령 실패: ${e.message}`);
+      return;
+    }
+    this.connectedAt = performance.now();
+    log('LiDAR 연결, 스캔 시작');
+    $('lidarBtn').textContent = '연결 해제';
+  },
+
+  cmd(c) { return this.writer.write(new Uint8Array([0xA5, c])); },
+
+  async readLoop() {
+    while (this.port && this.port.readable) {
+      this.reader = this.port.readable.getReader();
+      try {
+        for (;;) {
+          const { value, done } = await this.reader.read();
+          if (done) break;
+          this.parser.feed(value);
+        }
+      } catch (e) {
+        if (this.port) log(`LiDAR 읽기 오류: ${e.message}`, 'warn');   // 버퍼 넘침 등은 계속 진행
+      } finally {
+        this.reader.releaseLock();
+        this.reader = null;
+      }
+      if (!this.port) return;
+      if (!this.port.readable) break;
+    }
+    if (this.port) this.disconnect('LiDAR 연결 끊김');
+  },
+
+  async disconnect(reason) {
+    const port = this.port;
+    if (!port) return;
+    try { await this.cmd(CMD_STOP); } catch { /* */ }
+    this.port = null;
+    try { this.writer.releaseLock(); } catch { /* */ }
+    this.writer = null;
+    try { if (this.reader) await this.reader.cancel(); } catch { /* */ }
+    try { await this.loopDone; } catch { /* */ }
+    try { await port.close(); } catch { /* */ }
+    log(reason || 'LiDAR 연결 해제', reason ? 'warn' : '');
+    $('lidarBtn').textContent = 'LiDAR 연결';
+  },
+};
+$('lidarBtn').addEventListener('click', () => (lidar.port ? lidar.disconnect() : lidar.connect()));
+
+// ================= 데모 (가짜 LiDAR: 바이트를 만들어 같은 파서로 넣는다) =================
+// 5 m x 4 m 방 + 기둥 3개. 텔레옵 명령대로 가짜 로봇이 움직여서 키 방향과 화면 방향을 맞춰 볼 수 있다.
+const demo = {
+  on: false, timer: null, parser: null, k: 0, x: -1.2, y: -0.6, th: 0.3, bumped: false,
+  room: [-2.5, 2.5, -2.0, 2.0],
+  posts: [[1.0, 0.4, 0.18], [-0.4, 1.1, 0.25], [1.6, -1.3, 0.3]],
+  PTS: 500, HZ: 10,
+
+  start() {
+    if (lidar.port) { log('LiDAR 가 연결되어 있어 데모를 켤 수 없음', 'warn'); return; }
+    this.on = true; this.k = 0;
+    this.parser = new RplidarParser(onScan, onHealth);
+    scanState.pts = null; scanState.t = 0; scanState.hz = 0; scanState.health = null;
+    this.parser.feed(new Uint8Array([0xA5, 0x5A, 0x03, 0, 0, 0, 0x06, 0, 0, 0]));   // 상태: 정상
+    this.parser.feed(new Uint8Array([0xA5, 0x5A, 0x05, 0, 0, 0x40, 0x81]));        // 스캔 머리말
+    this.timer = setInterval(() => this.tick(), 20);
+    setPill('lidarState', '데모', 'warn');
+    $('demoBtn').textContent = '데모 끄기';
+    log('데모 시작: 가짜 LiDAR (w/a/d/x 로 가짜 로봇이 움직임)');
+  },
+  stop() {
+    this.on = false;
+    clearInterval(this.timer);
+    scanState.pts = null; scanState.stats = null;
+    for (const id of ['sFront', 'sLeft', 'sRight', 'sBack']) { $(id).textContent = '--'; $(id).classList.remove('near'); }
+    $('lidarMeta').textContent = '스캔 -- Hz · 점 -- · 상태 -- · 최근접 --';
+    $('demoBtn').textContent = '데모';
+    log('데모 끔');
+  },
+  ray(ox, oy, dx, dy) {
+    const [x0, x1, y0, y1] = this.room;
+    let t = Math.min(dx > 0 ? (x1 - ox) / dx : dx < 0 ? (x0 - ox) / dx : Infinity,
+                     dy > 0 ? (y1 - oy) / dy : dy < 0 ? (y0 - oy) / dy : Infinity);
+    for (const [cx, cy, r] of this.posts) {
+      const fx = ox - cx, fy = oy - cy;
+      const bb = dx * fx + dy * fy, disc = bb * bb - (fx * fx + fy * fy - r * r);
+      if (disc >= 0) { const tt = -bb - Math.sqrt(disc); if (tt > 0 && tt < t) t = tt; }
+    }
+    return t;
+  },
+  tick() {
+    const n = (this.PTS * this.HZ) / 50;                 // 20 ms 마다 100 점 = 초당 5000 점
+    const out = new Uint8Array(n * 5);
+    for (let i = 0; i < n; i++, this.k++) {
+      const idx = this.k % this.PTS;
+      const lidarDeg = idx * 360 / this.PTS;             // 실제 장착: 0° = 로봇 앞, 시계 방향
+      const a = this.th - lidarDeg * Math.PI / 180;
+      let d = this.ray(this.x, this.y, Math.cos(a), Math.sin(a)) + (Math.random() - 0.5) * 0.01;
+      if (this.k % 41 === 0 || d > 12) d = 0;            // 측정 실패 점
+      encodeNode(out, i * 5, idx === 0, d ? 47 : 0, lidarDeg, d);
+    }
+    this.parser.feed(out);
+  },
+  move(v, w, dt) {
+    const th = this.th + w * dt;
+    const x = this.x + v * dt * Math.cos(th), y = this.y + v * dt * Math.sin(th);
+    const [x0, x1, y0, y1] = this.room;
+    const hit = x < x0 + BODY_RADIUS || x > x1 - BODY_RADIUS || y < y0 + BODY_RADIUS || y > y1 - BODY_RADIUS ||
+      this.posts.some(([cx, cy, r]) => Math.hypot(x - cx, y - cy) < r + BODY_RADIUS);
+    this.th = th;
+    if (hit) { if (!this.bumped) log('데모: 부딪힘 (이동 안 함)', 'warn'); this.bumped = true; return; }
+    this.bumped = false; this.x = x; this.y = y;
+  },
+};
+$('demoBtn').addEventListener('click', () => (demo.on ? demo.stop() : demo.start()));
+
+// ================= 그리기 =================
+const cv = $('cv'), ctx = cv.getContext('2d');
+function css(name) { return getComputedStyle(document.documentElement).getPropertyValue(name).trim(); }
+
+function draw() {
+  const dpr = window.devicePixelRatio || 1;
+  const w = cv.clientWidth, h = cv.clientHeight;
+  if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) {
+    cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
+  }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+  const colors = { grid: css('--grid'), strong: css('--grid-strong'), muted: css('--muted'), pt: css('--pt'),
+    near: css('--pt-near'), robot: css('--robot'), accent: css('--accent') };
+  const R = parseFloat($('range').value);
+  const cx = w / 2, cy = h / 2, scale = (Math.min(w, h) / 2 - 18) / R;
+  const c = cfg();
+
+  // 거리 원
+  const step = R <= 1 ? 0.25 : R <= 2 ? 0.5 : R <= 4 ? 1 : 2;
+  ctx.lineWidth = 1;
+  ctx.font = '11px -apple-system, system-ui, sans-serif';
+  ctx.fillStyle = colors.muted;
+  ctx.textAlign = 'right';
+  for (let r = step; r <= R + 1e-6; r += step) {
+    ctx.strokeStyle = Math.abs(r - Math.round(r)) < 1e-6 ? colors.strong : colors.grid;
+    ctx.beginPath(); ctx.arc(cx, cy, r * scale, 0, 2 * Math.PI); ctx.stroke();
+    ctx.fillText(`${r} m`, cx + r * scale - 3, cy - 4);      // 오른쪽 가로축 위
+  }
+  ctx.textAlign = 'left';
+  ctx.strokeStyle = colors.grid;
+  ctx.beginPath(); ctx.moveTo(cx, 0); ctx.lineTo(cx, h); ctx.moveTo(0, cy); ctx.lineTo(w, cy); ctx.stroke();
+
+  // 앞 ±30° 구역 (docs STATUS: LiDAR 50 cm 정지 구역)
+  ctx.fillStyle = colors.accent;
+  ctx.globalAlpha = 0.06;
+  ctx.beginPath(); ctx.moveTo(cx, cy);
+  ctx.arc(cx, cy, R * scale, -Math.PI / 2 - Math.PI / 6, -Math.PI / 2 + Math.PI / 6);
+  ctx.closePath(); ctx.fill();
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = colors.muted;
+  ctx.textAlign = 'center';
+  ctx.fillText('앞', cx, 12);
+  ctx.textAlign = 'left';
+
+  // 점 (로봇 앞 = 화면 위, 왼쪽 = 화면 왼쪽)
+  const stale = !scanState.t || performance.now() - scanState.t > 1000;
+  const pts = scanState.pts;
+  if (pts) {
+    ctx.globalAlpha = stale ? 0.3 : 1;
+    for (let k = 0; k < pts.length; k += 2) {
+      const d = pts[k + 1];
+      if (d < c.minRange || d > R * 1.05) continue;
+      const a = robotAngle(pts[k], c) * Math.PI / 180;
+      const x = cx - Math.sin(a) * d * scale, y = cy - Math.cos(a) * d * scale;
+      ctx.fillStyle = d < 0.5 ? colors.near : colors.pt;
+      ctx.fillRect(x - 1.5, y - 1.5, 3, 3);
+    }
+    ctx.globalAlpha = 1;
+    const near = scanState.stats && scanState.stats.near;
+    if (near && near[0] <= R) {
+      const a = near[1] * Math.PI / 180;
+      ctx.strokeStyle = colors.near; ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.arc(cx - Math.sin(a) * near[0] * scale, cy - Math.cos(a) * near[0] * scale, 7, 0, 2 * Math.PI); ctx.stroke();
+    }
+  }
+
+  // 로봇 (몸체 반경 0.25 m, urdf body_radius) + 명령 속도 화살표
+  const br = Math.max(BODY_RADIUS * scale, 6);
+  ctx.strokeStyle = colors.robot; ctx.lineWidth = 1.5;
+  ctx.beginPath(); ctx.arc(cx, cy, br, 0, 2 * Math.PI); ctx.stroke();
+  ctx.fillStyle = colors.robot;
+  ctx.beginPath(); ctx.moveTo(cx, cy - br * 0.8); ctx.lineTo(cx - br * 0.35, cy - br * 0.2); ctx.lineTo(cx + br * 0.35, cy - br * 0.2); ctx.closePath(); ctx.fill();
+  const v = tele.controlLin, om = tele.controlAng;
+  if (Math.abs(v) > 1e-3 || Math.abs(om) > 1e-3) {
+    // 지금 명령으로 3 초 동안 갈 경로
+    ctx.strokeStyle = colors.accent; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(cx, cy);
+    let px = 0, py = 0, th = 0;
+    for (let i = 0; i < 60; i++) {
+      th += om * 0.05; px += v * 0.05 * Math.cos(th); py += v * 0.05 * Math.sin(th);
+      ctx.lineTo(cx - py * scale, cy - px * scale);
+    }
+    ctx.stroke();
+  }
+
+  if (remote.on) remote.renderPills(stale);
+  else if (lidar.port) {
+    // 실물 C1 은 첫 바퀴까지 약 2.4 s (모터 회전 시작) → 5 s 기다린 뒤 경고
+    const waiting = performance.now() - lidar.connectedAt > 5000;
+    if (!scanState.t) setPill('lidarState', waiting ? '데이터 없음 (전원 5V·포트 확인)' : '시작 중 (모터 회전 대기)', waiting ? 'bad' : 'warn');
+    else setPill('lidarState', stale ? '데이터 끊김' : '수신 중', stale ? 'bad' : 'ok');
+  } else if (!demo.on) setPill('lidarState', '연결 안 됨');
+
+  if (remote.on) { /* 위에서 처리 */ }
+  else if (arduino.port) {
+    const now = performance.now();
+    if (arduino.fault) setPill('ardState', `펌웨어 정지 (${arduino.fault})`, 'bad');
+    else if (now < arduino.readyAt) setPill('ardState', '리셋 대기', 'warn');
+    else if (!arduino.lastRx) setPill('ardState', now - arduino.readyAt > 1500 ? '응답 없음 (펌웨어 확인)' : '연결됨', now - arduino.readyAt > 1500 ? 'bad' : 'warn');
+    else setPill('ardState', now - arduino.lastRx > 1000 ? '엔코더 응답 끊김' : '연결됨', now - arduino.lastRx > 1000 ? 'bad' : 'ok');
+  } else setPill('ardState', '연결 안 됨');
+
+  requestAnimationFrame(draw);
+}
+
+// ================= 원격 모드 (robot_server.py 가 이 페이지를 줬을 때) =================
+// 로봇 노트북의 서버가 아두이노·LiDAR 를 열고 있다. 이 브라우저는 와이파이로
+//   /api/events (SSE: scan, status) 를 받고, /api/cmd 로 0.1 s 마다 명령을 보낸다.
+// 서버는 명령이 0.5 s 끊기면 정지한다. 이 페이지도 통신이 실패하거나 늦으면 목표 속도를 0 으로 (다시 연결될 때 갑자기 출발하지 않게).
+const CMD_STALL_MS = 500;           // 명령 요청이 이만큼 안 끝나면 (서버 정지 시간과 같음) 이 페이지도 목표 0
+const remote = {
+  on: false, id: Math.random().toString(36).slice(2, 10), controlling: false,
+  busy: false, pending: null, rtt: 0, t0: 0, status: null, lastStatus: 0, epoch: null, es: null, connected: false,
+
+  start() {
+    this.on = true;
+    $('ardBtn').hidden = $('lidarBtn').hidden = true;
+    $('takeBtn').hidden = false;
+    $('modeText').textContent = `원격 조종 · 로봇 서버 ${location.host}`;
+    this.es = new EventSource('/api/events');
+    this.es.onopen = () => { if (!this.connected) log('로봇 서버 연결됨'); this.connected = true; };
+    this.es.onerror = () => {
+      if (this.connected) log('로봇 서버 연결 끊김 (자동 재연결 시도)', 'bad');
+      this.connected = false;
+      if (this.controlling) forceStop('서버 연결 끊김 → 정지');
+    };
+    this.es.addEventListener('status', (e) => this.onStatus(JSON.parse(e.data)));
+    this.es.addEventListener('scan', (e) => {
+      if (demo.on) return;
+      const f = JSON.parse(e.data), pts = new Array(f.length);
+      for (let i = 0; i < f.length; i += 2) { pts[i] = f[i] / 100; pts[i + 1] = f[i + 1] / 1000; }
+      onScan(pts);
+    });
+    $('takeBtn').addEventListener('click', () => this.take());
+    log('원격 모드: "조종하기"를 누르면 이 기기로 조종합니다');
+  },
+
+  async take() {
+    try {
+      const r = await fetch('/api/take', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: this.id }) });
+      if (!(await r.json()).ok) throw new Error('거부됨');
+      this.controlling = true;
+      forceStop();
+      log('조종 시작 (이 기기)');
+    } catch (e) {
+      log(`조종권 요청 실패: ${e.message}`, 'bad');
+    }
+  },
+
+  async send(v, w) {
+    if (!this.controlling) return;
+    if (this.busy) {                                       // 앞 요청이 끝나면 마지막 값만 보냄
+      this.pending = [v, w];
+      if (performance.now() - this.t0 > CMD_STALL_MS && (v || w)) {
+        // 앞 요청이 안 끝남 (와이파이 끊김 등). 서버는 이미 멈췄으므로 여기도 0 → 다시 연결돼도 0 부터
+        zeroTele(`명령 응답이 ${CMD_STALL_MS} ms 넘게 없음 → 정지`);
+        this.pending = [0, 0];
+      }
+      return;
+    }
+    this.busy = true;
+    const t0 = this.t0 = performance.now();
+    try {
+      const r = await fetch('/api/cmd', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: this.id, v, w }) });
+      const j = await r.json();
+      this.rtt = performance.now() - t0;
+      if (!j.ok && this.controlling) {
+        this.controlling = false;
+        zeroTele();
+        log(j.controller ? '다른 기기가 조종 중 → 이 기기는 보기 전용' : '조종권이 풀림 (서버 재시작 등) → 다시 "조종하기"', 'warn');
+      } else if (this.rtt > CMD_STALL_MS) {
+        zeroTele(`통신 지연 ${this.rtt.toFixed(0)} ms → 정지`);
+        this.pending = null;                               // 지연 중 쌓인 옛 값 대신 다음 주기에 0
+      } else if (j.halted) {
+        zeroTele('로봇이 통신 끊김으로 멈춘 상태 → 키를 다시 누르세요');
+        this.pending = null;
+      }
+    } catch (e) {
+      zeroTele(`명령 전송 실패 → 정지 (${e.message})`);
+      this.pending = null;                                 // (실패 → 재전송 → 실패 반복 방지) 다음 주기에 0
+    } finally {
+      this.busy = false;
+      if (this.pending) { const p = this.pending; this.pending = null; this.send(p[0], p[1]); }
+    }
+  },
+
+  onStatus(st) {
+    this.status = st;
+    this.lastStatus = performance.now();
+    const mine = st.controller === this.id;
+    if (this.controlling && !mine) {
+      this.controlling = false;
+      forceStop();
+      log(st.controller ? '다른 기기가 조종권을 가져감 → 보기 전용' : '조종권이 풀림 → 다시 "조종하기"', 'warn');
+    }
+    $('takeBtn').textContent = mine ? '조종 중' : st.controller ? '조종권 가져오기' : '조종하기';
+    const a = st.ard;
+    if (a.counts) {
+      if (this.epoch !== a.epoch || !arduino.ref) { arduino.ref = a.counts.slice(); this.epoch = a.epoch; }
+      arduino.last = a.counts;
+      renderEncoder();
+    }
+    $('eRaw').textContent = a.last || '--';
+    if (a.fault) onFault(a.fault); else shownFault = null;
+    if (st.lidar.health) scanState.health = st.lidar.health;
+  },
+
+  renderPills(stale) {
+    const st = this.status;
+    if (!st || performance.now() - this.lastStatus > 1500) {
+      setPill('ardState', '로봇 서버 응답 없음', 'bad');
+      if (!demo.on) setPill('lidarState', '로봇 서버 응답 없음', 'bad');
+      if (this.controlling && (tele.targetLin || tele.targetAng)) forceStop('서버 응답 없음 → 정지');
+      return;
+    }
+    const a = st.ard;
+    if (!a.ok) setPill('ardState', a.msg || '연결 안 됨', 'bad');
+    else if (a.fault) setPill('ardState', `펌웨어 정지 (${a.fault})`, 'bad');
+    else if (a.age === null) setPill('ardState', a.msg || '리셋 대기', 'warn');
+    else if (a.age > 1) setPill('ardState', '엔코더 응답 끊김', 'bad');
+    else setPill('ardState', this.controlling ? '조종 중' : '보기 전용', this.controlling ? 'ok' : 'warn');
+    if (demo.on) return;
+    if (!st.lidar.ok) setPill('lidarState', st.lidar.msg || '연결 안 됨', 'bad');
+    else setPill('lidarState', stale ? '데이터 끊김' : '수신 중', stale ? 'bad' : 'ok');
+  },
+};
+
+// ================= 시작 =================
+async function init() {
+  setInterval(teleLoop, LOOP_MS);
+  renderTele();
+  requestAnimationFrame(draw);
+  if (location.protocol.startsWith('http')) {
+    try {
+      const r = await fetch('/api/hello', { cache: 'no-store' });
+      if (r.ok && (await r.json()).server === 'promoter_robot') { remote.start(); return; }
+    } catch { /* 일반 웹 서버 → 직접 연결 모드 */ }
+  }
+  if (!('serial' in navigator)) {
+    $('unsupported').style.display = 'block';
+    $('ardBtn').disabled = $('lidarBtn').disabled = true;
+    if (!window.isSecureContext) $('unsupported').textContent += ' (http://localhost 또는 파일로 열어야 합니다)';
+  }
+  log('준비됨. 아두이노·LiDAR 를 연결하거나 "데모"로 화면을 시험하세요');
+}
+init();
+</script>
+</body>
+</html>

@@ -1,0 +1,11 @@
+# slam_toolbox 기본 mapper_params_online_async.yaml 에 덮어쓸 값 (promoter_robot/param_patch.py 참고)
+slam_toolbox:
+  odom_frame: odom
+  map_frame: map
+  base_frame: base_footprint
+  scan_topic: /scan
+  mode: mapping
+  resolution: 0.05
+  max_laser_range: 12.0          # RPLIDAR C1
+  minimum_travel_distance: 0.2
+  minimum_travel_heading: 0.2
